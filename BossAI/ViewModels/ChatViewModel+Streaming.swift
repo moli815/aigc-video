@@ -487,7 +487,16 @@ extension ChatViewModel {
                         imageTurnNote = nil
                         imageTurnIsolated = true
                         imageWait = ImageWaitState(kind: waitKindForTool(call.name, plan: nil))
-                        defer { imageWait = nil }
+                        var warningRequestID: String?
+                        defer {
+                            imageWait = nil
+                            /* 2026-12-01：服务端在图上有价格/数字被改写时会返回 priceWarning，
+                               此前客户端从不读取，用户不知道要核对。出图结束后弹一次提示。
+                               用 toast 而不是 errorMessage——图是成功的，只是提醒核对。 */
+                            if let id = warningRequestID, let warn = ImageService.takePriceWarning(id), !warn.isEmpty {
+                                toast = warn
+                            }
+                        }
                         do {
                             // 图片来源由单一 resolver 落地，附件序号与发给多模态模型的顺序一致。
                             var refs: [Data] = []
@@ -805,6 +814,7 @@ extension ChatViewModel {
                                 } else {
                                     do {
                                         // 底图必须无字：文案由 TextOverlayRenderer 画一次，服务端据此不再把 structured.text 追加回 prompt
+                                        warningRequestID = baseCtx.requestId
                                         let base = try await Self.generateImageWithRetry(context: baseCtx, service: imageService)
                                         guard let decoded = UIImage(data: base) else {
                                             imageTurnNote = ImageTaskStatus.Failure.generateFailed.message
@@ -853,6 +863,7 @@ extension ChatViewModel {
                                 do {
                                     // 真实第二阶段：请求已发出，等模型出图
                                     imageWait = ImageWaitState(kind: waitKindForTool(toolName, plan: plan))
+                                    warningRequestID = imageCtx.requestId
                                     imageData = try await Self.generateImageWithRetry(context: imageCtx, service: imageService)
                                 } catch let e as ImageService.ImageError where e.isInProgress {
                                     imageTurnNote = ImageTaskStatus.waitText(waitKindForTool(toolName, plan: plan))

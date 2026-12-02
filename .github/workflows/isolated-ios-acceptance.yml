@@ -1,0 +1,50 @@
+name: BossAI isolated iOS acceptance
+
+on:
+  push:
+    branches: [codex/release-readiness-20261202]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    runs-on: macos-15
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        device: [iPhone, iPad]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: "26.3"
+      - name: Generate project
+        run: |
+          command -v xcodegen >/dev/null || brew install xcodegen
+          xcodegen generate
+      - name: Run simulator
+        env:
+          DEVICE: ${{ matrix.device }}
+        run: |
+          set -o pipefail
+          udid=$(xcrun simctl list devices available -j | /usr/bin/python3 -c 'import json,os,sys; d=json.load(sys.stdin)["devices"]; print(next(x["udid"] for k in sorted(d,reverse=True) for x in d[k] if x.get("isAvailable") and os.environ["DEVICE"] in x.get("name","")))')
+          xcodebuild test -project BossAI.xcodeproj -scheme BossAI -destination "id=$udid" \
+            -parallel-testing-enabled NO -derivedDataPath build -resultBundlePath acceptance.xcresult \
+            -only-testing:BossAIUITests/KeyPathUITests \
+            -only-testing:BossAIUITests/ChatRenderingRegressionUITests \
+            -only-testing:BossAITests/ImageTaskStatusTests \
+            -only-testing:BossAITests/ImageEditAspectPolicyTests \
+            -only-testing:BossAITests/GeneratedImagePlanningContextTests \
+            -only-testing:BossAITests/ImageReferenceResolverTests \
+            -only-testing:BossAITests/ImagePriceWarningAcceptanceTests \
+            -only-testing:BossAITests/ExportAndPolicyTests \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO 2>&1 | tee acceptance.log | tail -100
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: acceptance-${{ matrix.device }}
+          path: acceptance.log
+          retention-days: 5
