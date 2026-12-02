@@ -62,6 +62,9 @@ struct IdentitySheet: View {
     @State private var schedules: [[String: Any]] = []
     @State private var schedulesLimit = 0
     @State private var loadingSchedules = false
+    /// 2026-11-30：fetchSchedules 失败返回空字典，limit 取不到就成 0，
+    /// 界面会误走「升级解锁」分支——付费客户弱网打开设置被推销升级。
+    @State private var schedulesLoadFailed = false
     @State private var scheduleError: String?
     // P0-19 自定义专家
     @State private var showCustomExperts = false
@@ -104,6 +107,7 @@ struct IdentitySheet: View {
         defer { loadingSchedules = false }
         let payload = await HostedAccount.shared.fetchSchedules()
         schedules = (payload["list"] as? [[String: Any]]) ?? []
+        schedulesLoadFailed = payload["limit"] == nil
         schedulesLimit = (payload["limit"] as? NSNumber)?.intValue ?? 0
     }
 
@@ -471,6 +475,20 @@ struct IdentitySheet: View {
     @ViewBuilder
     private var scheduleContent: some View {
         if schedulesLimit <= 0 && schedules.isEmpty {
+            if schedulesLoadFailed {
+                // 读不到 ≠ 没权限：给重试，不给升级推销
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("暂时读不到定时任务配置")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Button {
+                        Task { await loadSchedules() }
+                    } label: {
+                        Label("重新加载", systemImage: "arrow.clockwise")
+                            .font(.footnote.weight(.semibold))
+                    }
+                    .buttonStyle(.plain)
+                }
+            } else {
             VStack(alignment: .leading, spacing: 8) {
                 Text("每天自动生成经营早报、每周一生成周报，写进你的会话。")
                     .font(.caption).foregroundStyle(.secondary)
@@ -484,6 +502,7 @@ struct IdentitySheet: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("schedule-upsell")
+                }
             }
         } else {
             VStack(spacing: 8) {

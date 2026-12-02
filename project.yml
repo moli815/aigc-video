@@ -26,6 +26,9 @@ targets:
         SWIFT_VERSION: "5.0"
         ENABLE_TESTABILITY: YES
         GENERATE_INFOPLIST_FILE: YES
+        # 服务端地址（2026-11-30 补）：AppConfig.hostedAPIBase 优先读这个键，读不到才回退硬编码值。
+        # 以前没配 = 发版也连测试环境。⚠️ 发版前改成生产域名；测试包保持这条。
+        INFOPLIST_KEY_BossAIAPIBase: "https://xmy-test-d5g8c0xcifcefcfd5-1449098021.ap-shanghai.app.tcloudbase.com/api"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         # 防逆向基础：Release 构建剥离符号
         DEPLOYMENT_POSTPROCESSING: YES

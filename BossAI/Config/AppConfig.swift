@@ -95,21 +95,13 @@ enum AppConfig {
     /// 注入记忆条数上限：超出后按时间与命中数截断，防止 system prompt 无限膨胀。
     static let memoryInjectLimit = 50
 
-    /// 支持时优先使用模型服务端搜索；无能力或服务端拒绝时由 App 搜索接管。
-    static var preferProviderSearch: Bool {
-        (UserDefaults.standard.object(forKey: "bossai.native_search_priority.v2") as? Bool) ?? true
-    }
-    static func setPreferProviderSearch(_ on: Bool) {
-        UserDefaults.standard.set(on, forKey: "bossai.native_search_priority.v2")
-    }
-
-    /// 每次搜索自动抓取正文的网页数（0 = 只返回摘要）。
-    /// 默认 3：参数/报价类信息往往分散在不同站点，只抓 2 篇容易缺字段。
-    static var searchPageFetchCount: Int {
-        let v = UserDefaults.standard.object(forKey: "bossai.search_page_fetch") as? Int
-        return v ?? 3
-    }
-    static func setSearchPageFetchCount(_ n: Int) {
-        UserDefaults.standard.set(n, forKey: "bossai.search_page_fetch")
-    }
+    /// 2026-11-30 搜索收敛：只用服务端 enable_search（百炼托管模型内置搜索）。
+    /// 不再读 bossai.native_search_priority.v2 —— 旧版允许用户关掉它，
+    /// 收敛后若还读，关过的人会变成"完全没有搜索"（客户端 web_search 工具已下线）。
+    static var preferProviderSearch: Bool { true }
+    /// 保留空实现：设置页与备份恢复仍有调用点，删 API 会编译失败。
+    static func setPreferProviderSearch(_ on: Bool) {}
+    /// 同上：正文抓取已由服务端搜索取代，保留键位兼容旧备份与设置页调用点。
+    static var searchPageFetchCount: Int { 3 }
+    static func setSearchPageFetchCount(_ n: Int) {}
 }

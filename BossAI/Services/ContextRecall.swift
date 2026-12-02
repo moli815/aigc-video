@@ -69,11 +69,26 @@ enum ContextRecall {
         // No date cutoff: an old conversation remains eligible. Batch fetches bound
         // database materialization; retained candidates are reduced after each page.
         var descriptor = FetchDescriptor<Conversation>(predicate: #Predicate { $0.ownerKey == owner && !$0.isDeleted })
+        // 2026-12-01：翻页靠 fetchOffset，但没有显式排序——SQLite 不保证顺序，
+        // 同一页可能重复返回同一条会话，另一条永远扫不到。按最近更新倒序固定下来。
+        descriptor.sortBy = [SortDescriptor(\Conversation.updatedAt, order: .reverse)]
         descriptor.fetchLimit = 64
         var candidates: [Record] = []
-        while let page = try? context.fetch(descriptor), !page.isEmpty {
+        /* 2026-11-30：原来翻页没有总量上限，几百个会话的每条用户消息都要切成 1000 字片段，
+           而 buildAPIMessages 是 @MainActor——用户点发送后要等这段跑完才开始出状态条，
+           消息一多就是 1-3 秒的「点了没反应」。这里加两层硬上限：
+           最多扫 3 页（192 个会话）、最多 6000 个候选片段，超出就停。 */
+        var pageCount = 0
+        var scannedSegments = 0
+        let maxPages = 3
+        let maxCandidateSegments = 6000
+        while let page = try? context.fetch(descriptor), !page.isEmpty, pageCount < maxPages {
+            pageCount += 1
             for conversation in page {
                 for message in conversation.messages where message.role == "user" && !recentIDs.contains(message.id) {
+                    // 用累计扫描量计数：candidates 每页会被 select 压到 12 条，
+                    // 拿它当上限永远达不到，等于没有上限。
+                    if scannedSegments >= maxCandidateSegments { break }
                     guard !message.text.isEmpty else { continue }
                     // Split rather than prefix-truncate: facts at the end remain searchable.
                     let text = Array(message.text)
@@ -81,12 +96,14 @@ enum ContextRecall {
                         candidates.append(Record(id: message.id.uuidString + ":\(start)",
                             text: String(text[start..<min(start + 1200, text.count)]),
                             source: conversation.title, date: message.createdAt))
+                        scannedSegments += 1
                     }
                 }
             }
             candidates = select(candidates, query: query, limit: 12)
             descriptor.fetchOffset = (descriptor.fetchOffset ?? 0) + page.count
             if page.count < 64 { break }
+            if scannedSegments >= maxCandidateSegments { break }
         }
         return fragment(select(candidates, query: query, limit: 6), budget: 4500)
     }

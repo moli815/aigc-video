@@ -20,8 +20,10 @@ enum ImageUseCase {
                                                                    session: BoundedHTTPClient.chatSession,
                                                                    limit: 1 * 1024 * 1024),
               resp.statusCode == 200,
-              let j = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
-        return (ok: (j["ok"] as? Bool) ?? true, note: (j["note"] as? String) ?? "")
+              let j = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              j["verified"] == nil || (j["verified"] as? Bool) == true,
+              let ok = j["ok"] as? Bool else { return nil }
+        return (ok: ok, note: (j["note"] as? String) ?? "")
     }
 
 
@@ -49,13 +51,23 @@ enum ImageUseCase {
             } catch {
                 // A direct provider has no documented idempotency guarantee. Do not retry
                 // an unknown paid result just because a client-side timeout occurred.
-                let cancelled = Task.isCancelled || (error as? URLError)?.code == .cancelled
-                let retryable = (error as? URLError) != nil || ((error as? ImageService.ImageError)?.isRetryable ?? false)
-                guard !cancelled, retryable, attempt < limit else { throw error }
+                guard !Task.isCancelled, canRetry(error), attempt < limit else { throw error }
                 attempt += 1
                 try await Task.sleep(nanoseconds: 1_200_000_000)
             }
         }
+    }
+    private nonisolated static func canRetry(_ error: Error) -> Bool {
+        if let urlError = error as? URLError {
+            switch urlError.code {
+            case .timedOut, .networkConnectionLost, .notConnectedToInternet,
+                 .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed:
+                return true
+            default:
+                return false
+            }
+        }
+        return (error as? ImageService.ImageError)?.isRetryable ?? false
     }
     nonisolated static func aspectRatioValue(_ raw: String) -> CGFloat? {
         let parts = raw.split(separator: ":")
@@ -76,6 +88,7 @@ enum ImageUseCase {
         let limit = service.usesHostedIdempotency ? HostedAccount.cachedImageRetry : 0
         var attempt = 0
         while true {
+            try Task.checkCancellation()
             do {
                 return try await service.generateSeries(prompt: prompt, requestId: idemKey,
                                                         requestedCount: requestedCount,
@@ -86,9 +99,7 @@ enum ImageUseCase {
                                                         references: references)
             } catch {
                 // 429/409（额度/进行中）不自动重试：重试只会再撞一次，交给用户决定
-                let retryable = (error as? URLError) != nil
-                    || ((error as? ImageService.ImageError)?.isRetryable ?? false)
-                guard retryable, attempt < limit else { throw error }
+                guard !Task.isCancelled, canRetry(error), attempt < limit else { throw error }
                 attempt += 1
                 try await Task.sleep(nanoseconds: 1_500_000_000)
             }

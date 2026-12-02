@@ -126,13 +126,17 @@ struct ChatContainerView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             // P0-38 配置入口：模型/强度/速度三行面板（对标主流 AI App 的"配置"结构）
-            ToolbarItem(placement: .topBarTrailing) {
-                Button {
-                    showConfig = true
-                } label: {
-                    Label("配置", systemImage: "slider.horizontal.3")
+            // 2026-11-30：档位已收敛为单档，且 chatMode 仅在会员模式下发。
+            // 自备 Key 模式下这个面板点了没有任何效果，直接不显示，避免"以为模型坏了"。
+            if HostedAccount.isHostedActive {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        showConfig = true
+                    } label: {
+                        Label("配置", systemImage: "slider.horizontal.3")
+                    }
+                    .accessibilityLabel("对话配置：模型与强度速度")
                 }
-                .accessibilityLabel("对话配置：模型与强度速度")
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Button {

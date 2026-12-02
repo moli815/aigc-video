@@ -178,13 +178,20 @@ struct InputBar: View {
         .onChange(of: photoItems) { _, items in
             guard !items.isEmpty else { return }
             Task {
-                var images: [UIImage] = []
+                /* 2026-11-30：原来 UIImage(data:) 直接在这个 Task 里跑，而 View body 里的
+                   Task 继承 MainActor——选 6-10 张 48MP 原图会在主线程逐张解码，
+                   界面冻住数秒，连菊花都不转。这里只把解码挪到后台：
+                   Data 是 Sendable，可以安全跨 actor；loadTransferable 本身是 async，不占主线程。 */
+                var datas: [Data] = []
                 for item in items {
-                    if let data = try? await item.loadTransferable(type: Data.self),
-                       let image = UIImage(data: data) {
-                        images.append(image)
+                    if let data = try? await item.loadTransferable(type: Data.self) {
+                        datas.append(data)
                     }
                 }
+                let decoded: [UIImage] = await Task.detached(priority: .userInitiated) {
+                    datas.compactMap { UIImage(data: $0) }
+                }.value
+                let images = decoded
                 photoItems = []
                 viewModel.attach(images: images)
                 if images.count != items.count {

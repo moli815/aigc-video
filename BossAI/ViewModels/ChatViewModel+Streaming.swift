@@ -182,6 +182,16 @@ extension ChatViewModel {
             // 现在让配置真正生效（上限 16），复杂多实体任务不会在规划完成前被截断。
             let roundLimit = min(16, max(1, AppConfig.maxToolIterations))
             loop: while iteration < roundLimit + claimRepairBudget {
+                // 2026-11-30：删会话时 streamTask.cancel() 是协作式的，正卡在 await 的
+                // 生图/检索不会立刻返回。若不在这里拦，循环会继续往已删除的 Conversation
+                // 写 updatedAt 和消息，出现"删完又冒出一条半截回复"，极端情况 SwiftData 断言。
+                // 注意只看对象是否还在：用户点「停止」时 Task 也是 cancelled，但那时必须
+                // 保留已生成的内容，不能走删除分支。
+                if conv.isDeleted || conv.modelContext == nil {
+                    modelContext.delete(assistantMessage)
+                    try? modelContext.save()
+                    return
+                }
                 iteration += 1
                 var pendingToolCalls: [ChatService.ToolCall] = []
                 assistantText = ""
@@ -227,7 +237,10 @@ extension ChatViewModel {
                         // 产物已落库：只补一句"说明未完成"，不把整轮判失败、不弹红色超时。
                         self.partialSuccessMessage = "内容已生成并保存；最终说明未完成，可点「让 AI 补充说明」继续。"
                     } else {
-                        self.errorMessage = "模型首包响应超时（\(firstTokenTimeout)秒），请检查网络后重试。"
+                        // 2026-11-30：原来写"请检查网络后重试"，但首包超时多是上游排队，
+                        // 用户 Wi-Fi 满格却被要求查网络，还看到「45秒」这种内部参数。
+                        // 秒数只进日志，给用户的文案说清楚"再试一次"就够了。
+                        self.errorMessage = "这次响应太慢，已经中止。可以再试一次，或换个时间段再发。"
                         self.failedUserMessageID = self.sortedMessages.last(where: { $0.role == "user" })?.id
                         self.failedAssistantMessageID = assistantMessage.id
                     }
@@ -487,7 +500,16 @@ extension ChatViewModel {
                         imageTurnNote = nil
                         imageTurnIsolated = true
                         imageWait = ImageWaitState(kind: waitKindForTool(call.name, plan: nil))
-                        defer { imageWait = nil }
+                        var warningRequestID: String?
+                        defer {
+                            imageWait = nil
+                            /* 2026-12-01：服务端在图上有价格/数字被改写时会返回 priceWarning，
+                               此前客户端从不读取，用户不知道要核对。出图结束后弹一次提示。
+                               用 toast 而不是 errorMessage——图是成功的，只是提醒核对。 */
+                            if let id = warningRequestID, let warn = ImageService.takePriceWarning(id), !warn.isEmpty {
+                                toast = warn
+                            }
+                        }
                         do {
                             // 图片来源由单一 resolver 落地，附件序号与发给多模态模型的顺序一致。
                             var refs: [Data] = []
@@ -805,6 +827,7 @@ extension ChatViewModel {
                                 } else {
                                     do {
                                         // 底图必须无字：文案由 TextOverlayRenderer 画一次，服务端据此不再把 structured.text 追加回 prompt
+                                        warningRequestID = baseCtx.requestId
                                         let base = try await Self.generateImageWithRetry(context: baseCtx, service: imageService)
                                         guard let decoded = UIImage(data: base) else {
                                             imageTurnNote = ImageTaskStatus.Failure.generateFailed.message
@@ -853,6 +876,7 @@ extension ChatViewModel {
                                 do {
                                     // 真实第二阶段：请求已发出，等模型出图
                                     imageWait = ImageWaitState(kind: waitKindForTool(toolName, plan: plan))
+                                    warningRequestID = imageCtx.requestId
                                     imageData = try await Self.generateImageWithRetry(context: imageCtx, service: imageService)
                                 } catch let e as ImageService.ImageError where e.isInProgress {
                                     imageTurnNote = ImageTaskStatus.waitText(waitKindForTool(toolName, plan: plan))

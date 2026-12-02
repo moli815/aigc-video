@@ -150,6 +150,37 @@ struct ImageRequestContext {
 }
 
 final class ImageService {
+    // 每个会话只消费它自己的图片请求提示。
+    private static let priceWarningLock = NSLock()
+    nonisolated(unsafe) private static var priceWarnings: [String: String] = [:]
+    nonisolated(unsafe) private static var priceWarningOrder: [String] = []
+
+    /// 记录某次请求的价格警告（服务端 priceWarning 原文）
+    static func recordPriceWarning(_ requestId: String, _ message: String?) {
+        guard !requestId.isEmpty else { return }
+        let text = message?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        priceWarningLock.lock()
+        defer { priceWarningLock.unlock() }
+        priceWarningOrder.removeAll { $0 == requestId }
+        guard !text.isEmpty else {
+            priceWarnings.removeValue(forKey: requestId)
+            return
+        }
+        priceWarnings[requestId] = text
+        priceWarningOrder.append(requestId)
+        if priceWarningOrder.count > 8 {
+            priceWarnings.removeValue(forKey: priceWarningOrder.removeFirst())
+        }
+    }
+
+    /// 只消费指定请求的提示。
+    static func takePriceWarning(_ requestId: String) -> String? {
+        priceWarningLock.lock()
+        defer { priceWarningLock.unlock() }
+        priceWarningOrder.removeAll { $0 == requestId }
+        return priceWarnings.removeValue(forKey: requestId)
+    }
+
     var usesHostedIdempotency: Bool { profile.id == "hosted" }
     /// 生图相关错误的统一封装（errorDescription 均为用户可读中文）。
     enum ImageError: LocalizedError, APIErrorCarrying {
@@ -462,6 +493,10 @@ final class ImageService {
         guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw ImageError.noImage
         }
+        /* 2026-12-01：服务端在图上有价格/数字被改写时会返回 priceWarning，
+           之前客户端完全没读，用户永远看不到「建议核对」的提示（审查指出）。
+           这里先存到静态字段，由 ChatViewModel 在出图完成后取走展示。 */
+        Self.recordPriceWarning(requestId ?? "", json["priceWarning"] as? String)
         if let urlString = json["url"] as? String {
             let image = try await Self.downloadImage(urlString)
             try await validateSession(for: request)

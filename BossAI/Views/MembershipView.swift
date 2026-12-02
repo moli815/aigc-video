@@ -37,6 +37,9 @@ struct MembershipView: View {
     @State private var payment: [String: Any]?
     /// 档位/收款码加载中
     @State private var loading = true
+    /// 2026-11-30：fetchTiers 失败会返回空数组，页面变成"零张档位卡 + 无提示"，
+    /// 用户以为付费功能坏了。这里区分「加载中」「失败」「空」三态。
+    @State private var loadFailed = false
     /// 付款确认提交中：期间禁用按钮，防止重复提交
     @State private var submitting = false
     /// 提交成功后的提示文案（非空时整页切换为"已提交"卡片）
@@ -77,10 +80,30 @@ struct MembershipView: View {
                         doneCard(msg)
                     } else if selected == nil {
                         benefitsHeader
-                        ForEach(Array(tiers.enumerated()), id: \.offset) { _, tier in
-                            tierCard(tier)
+                        if loadFailed && tiers.isEmpty {
+                            // 2026-11-30：断网时不再给一张空白页，给明确提示和重试
+                            VStack(spacing: 10) {
+                                Text("暂时读不到档位信息")
+                                    .font(.subheadline.weight(.semibold))
+                                Text("可能是网络不稳定，稍后再试一次。")
+                                    .font(.caption).foregroundStyle(.secondary)
+                                Button {
+                                    Task { await load() }
+                                } label: {
+                                    Text("重新加载")
+                                        .font(.footnote.weight(.semibold))
+                                        .frame(maxWidth: .infinity, minHeight: 40)
+                                        .background(theme.surface, in: Capsule())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            .padding(.vertical, 24)
+                        } else {
+                            ForEach(Array(tiers.enumerated()), id: \.offset) { _, tier in
+                                tierCard(tier)
+                            }
+                            commonNote
                         }
-                        commonNote
                     } else {
                         paySection
                     }
@@ -292,7 +315,9 @@ struct MembershipView: View {
     /// 拉取档位列表（首次进入时）
     private func load() async {
         loading = true
-        tiers = await account.fetchTiers()
+        let fetched = await account.fetchTiers()
+        tiers = fetched
+        loadFailed = fetched.isEmpty
         loading = false
     }
 

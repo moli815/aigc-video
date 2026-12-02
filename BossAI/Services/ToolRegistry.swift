@@ -263,7 +263,14 @@ enum ToolManifest {
         let unavailable = plugins.filter { p in !(p.availability?() ?? true) }
         if !unavailable.isEmpty {
             lines.append("- 仅以下**细分场景**暂未开放：" + unavailable.map { $0.displayName }.joined(separator: "、"))
-            lines.append("- 除此之外，文生图（image_generate）、图片编辑（image_edit）、Word/PPT/Excel/PDF 导出**全部正常可用**。")
+            // 2026-11-30 修：原来无条件断言"导出全部可用"，但导出的 availability 就是
+            // HostedAccount.cachedExportDocEnabled——云端关掉时它已在 unavailable 里，
+            // 这句会把"暂未开放"覆盖成"正常可用"，模型于是告诉用户能导出，按钮却是锁的。
+            let exportOk = HostedAccount.cachedExportDocEnabled
+            let usableList = exportOk
+                ? "文生图（image_generate）、图片编辑（image_edit）、Word/PPT/Excel/PDF 导出"
+                : "文生图（image_generate）、图片编辑（image_edit）"
+            lines.append("- 除此之外，\(usableList)**全部正常可用**。")
             lines.append("- 严禁把上面这两个细分场景说成「图片生成被禁用」或「当前专家不支持生图」——这是错误结论。")
         }
         lines.append("清单之外的能力不存在，禁止声称拥有；清单内标注的边界禁止越过（如文档工具不能插图）。")

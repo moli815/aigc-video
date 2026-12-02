@@ -48,8 +48,12 @@ enum ResearchUseCase {
         let candidates = Array(hits.prefix(fetchCount + 3))
         var pages: [(title: String, url: String, text: String)] = []
         // Priority batches retain slow authoritative pages; nonempty text alone is insufficient.
+        /* 2026-11-30：原来只有单页 8s 超时，分批叠加后最坏能卡 60-70 秒，
+           期间界面停在「正在检索并读取…」，用户只能手动点停止。
+           这里给整个抓取阶段一个总预算，超了就带着已抓到的内容返回。 */
+        let fetchDeadline = Date().addingTimeInterval(20)
         for start in stride(from: 0, to: candidates.count, by: 3) {
-            if Task.isCancelled || pages.count >= fetchCount { break }
+            if Task.isCancelled || pages.count >= fetchCount || Date() > fetchDeadline { break }
             let batch = Array(candidates[start..<min(start + 3, candidates.count)])
             let raw = await withTaskGroup(of: (Int, String, String, String).self) { group in
                 for (i, hit) in batch.enumerated() {
