@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#f2f5fa">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex">
+<title>中防 AI</title>
+<link rel="icon" href="./icon-192.png">
+<link rel="apple-touch-icon" href="./icon-192.png">
+<link rel="manifest" href="./manifest.webmanifest">
+<link rel="stylesheet" href="./style.css?v=1">
+<script type="module" src="./app.mjs?v=3"></script>
+</head>
+<body>
+<main id="login" class="login">
+  <div class="login-brand"><img src="./icon-192.png" alt="" width="54" height="54"><span>中防 AI</span></div>
+  <form id="login-form" class="login-card">
+    <h1>登录会员账号</h1>
+    <label for="username">账号</label><input id="username" name="username" autocomplete="username" required maxlength="120">
+    <label for="password">密码</label><input id="password" name="password" type="password" autocomplete="current-password" required maxlength="256">
+    <p class="small">使用原 App 的会员账号。根据现有单设备登录规则，网页登录后，原 App 需要重新登录。</p>
+    <button id="login-submit" class="primary" type="submit">登录</button>
+    <p id="login-status" class="status" role="status" hidden></p>
+  </form>
+  <p class="small install">在 Safari 的分享菜单中选择「添加到主屏幕」，下次可从主屏幕直接打开。</p>
+</main>
+<div id="workspace" class="workspace" hidden>
+  <button id="dismiss-menu" class="shade" aria-label="关闭历史" hidden></button>
+  <aside id="sidebar" aria-label="对话历史">
+    <div class="brand"><img src="./icon-192.png" alt="" width="34" height="34">中防 AI</div>
+    <button id="new-chat" class="new-chat" type="button"><span aria-hidden="true">＋</span> 新对话</button>
+    <div class="history-title">对话历史</div>
+    <div id="history" class="history"></div>
+    <div class="account"><div><strong id="display-name">会员</strong><small id="member-info"></small></div><button id="sign-out" type="button">退出</button></div>
+  </aside>
+  <main class="chat">
+    <header><button id="toggle-menu" class="icon-button" type="button" aria-label="打开历史" aria-controls="sidebar" aria-expanded="false">☰</button><strong id="chat-title">新对话</strong><span id="balance" class="balance"></span></header>
+    <section id="feed" class="feed" aria-label="对话消息"></section>
+    <div class="composer-shell">
+      <p id="turn-status" class="status" role="status" hidden></p>
+      <div id="pending-image" class="pending-image" hidden><span>图片任务尚未确认</span><button id="recover-image" type="button">查看结果</button></div>
+      <form id="composer">
+        <div id="attachments" class="attachments" aria-label="待发送图片"></div>
+        <label for="prompt" class="sr-only">消息</label>
+        <textarea id="prompt" placeholder="问个问题，或描述你想生成的图片…" rows="2" maxlength="12000" enterkeyhint="send"></textarea>
+        <div class="composer-bar">
+          <button id="attach" class="attach" type="button"><span aria-hidden="true">＋</span> 添加图片</button>
+          <input id="files" type="file" accept="image/png,image/jpeg,image/webp,image/heic,image/heif" multiple hidden>
+          <button id="send" class="primary send" type="submit">发送</button>
+        </div>
+      </form>
+    </div>
+  </main>
+</div>
+</body>
+</html>

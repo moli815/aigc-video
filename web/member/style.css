@@ -1,0 +1,73 @@
+*{box-sizing:border-box}
+:root{color-scheme:light;--ink:#142036;--muted:#556780;--border:#e1e8f2;--accent:#235bcc;--canvas:#f2f5fa;--paper:#fff;font-family:system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif}
+body{margin:0;background:var(--canvas);color:var(--ink);font-size:15px}
+[hidden]{display:none!important}
+button,input,textarea{font:inherit;color:inherit}
+button{cursor:pointer}
+button:disabled{cursor:default;opacity:.55}
+a{color:#154eb6}
+button:focus-visible,input:focus-visible,textarea:focus-visible,a:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.login{min-height:100dvh;display:grid;place-content:center;justify-items:center;padding:30px 22px;background:radial-gradient(ellipse at 50% 5%,#deebff,transparent 65%)}
+.login-brand{display:flex;gap:13px;align-items:center;font-size:25px;font-weight:750;letter-spacing:.03em;margin-bottom:23px}
+.login-brand img,.brand img{border-radius:12px}
+.login-card{width:min(420px,calc(100vw - 44px));background:var(--paper);border:1px solid var(--border);border-radius:24px;padding:29px;display:grid;gap:11px;box-shadow:0 18px 54px #12335d12}
+h1{margin:0 0 11px;font-size:24px;letter-spacing:-.025em}
+label{font-weight:650}
+input:not([type=file]){width:100%;padding:11px 13px;border:1px solid #ced9ea;border-radius:10px;background:#fafcff;font-size:16px}
+.small{font-size:13px;color:var(--muted);line-height:1.65;margin:4px 0}
+.install{max-width:390px;text-align:center;margin-top:18px}
+.primary{border:0;border-radius:11px;background:var(--accent);color:white;font-weight:700;min-height:43px;padding:8px 19px}
+.primary:hover:not(:disabled){background:#174cb8}
+.status{margin:5px 0 9px;color:#a3232a;line-height:1.5;font-size:13px;overflow-wrap:anywhere}
+.workspace{height:100dvh;max-height:100dvh;display:grid;grid-template-columns:258px minmax(0,1fr);overflow:hidden}
+aside{padding:calc(20px + env(safe-area-inset-top)) 16px calc(14px + env(safe-area-inset-bottom));border-right:1px solid var(--border);background:#edf3fc;display:flex;flex-direction:column;min-height:0;gap:14px}
+.brand{font-size:19px;font-weight:750;display:flex;align-items:center;gap:10px;padding:0 5px}
+.new-chat{background:#fff;border:1px solid #cad8ed;border-radius:12px;color:#164696;min-height:46px;text-align:left;font-weight:700;padding:0 12px}
+.history-title{color:var(--muted);font-size:13px;padding:3px 6px}
+.history{flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column;gap:4px}
+.history button{border:0;border-radius:9px;background:none;text-align:left;padding:10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-height:42px;color:#34465e}
+.history button:hover,.history button[aria-current=true]{background:#dce8fb;color:#163d81}
+.account{display:flex;align-items:center;justify-content:space-between;gap:7px;border-top:1px solid #d8e3f2;padding:13px 4px 0}
+.account strong,.account small{display:block;overflow-wrap:anywhere}
+.account small,.balance{color:var(--muted);font-size:12px}
+.account button,.icon-button,.attach,.pending-image button,.asset-actions a,.asset-actions button{border:1px solid var(--border);padding:8px 11px;border-radius:9px;background:white;text-decoration:none;font-size:13px}
+.chat{display:grid;grid-template-rows:auto minmax(0,1fr) auto;min-width:0;min-height:0;background:#f9fbff}
+header{display:flex;gap:11px;align-items:center;min-height:61px;padding:calc(10px + env(safe-area-inset-top)) clamp(15px,4vw,40px) 10px;border-bottom:1px solid var(--border);background:#fff}
+header strong{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.icon-button{display:none;font-size:18px;padding:5px 11px}
+.feed{overflow:auto;overscroll-behavior:contain;padding:22px max(16px,calc((100% - 790px)/2)) 18px;min-width:0}
+.welcome{max-width:610px;margin:clamp(24px,8vh,95px) auto 30px;padding:14px 0}
+.welcome h1{font-size:clamp(26px,6vw,42px);margin:0 0 11px}
+.welcome p{color:var(--muted);line-height:1.6;margin:0 0 18px}
+.ideas{display:flex;gap:9px;flex-wrap:wrap}
+.ideas button{min-height:41px;border:1px solid #d5e1f2;background:white;padding:9px 13px;border-radius:12px;color:#284a7d}
+.message{margin:0 0 19px;max-width:100%}
+.message.user{margin-left:auto;width:fit-content;max-width:min(90%,650px);background:#e7f0ff;padding:12px 15px;border-radius:16px 16px 4px 16px}
+.message.assistant{padding:9px 3px}
+.speaker{font-size:12px;font-weight:750;color:#46678f;margin-bottom:7px}
+.copy{line-height:1.75;white-space:pre-wrap;overflow-wrap:anywhere;margin:0}
+.message img{display:block;border-radius:12px;max-width:100%;max-height:560px;object-fit:contain;margin:8px 0;background:#ecf1f8}
+.message.user img{max-height:150px}
+.asset-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.asset-actions a,.asset-actions button{color:#174a9b}
+.composer-shell{width:min(100%,830px);margin:auto;padding:0 15px calc(12px + env(safe-area-inset-bottom))}
+#composer{background:white;border:1px solid #cfdced;border-radius:17px;padding:9px 10px;box-shadow:0 4px 14px #1436670b}
+textarea{width:100%;resize:vertical;min-height:52px;max-height:28vh;padding:8px;border:0;font-size:16px;background:transparent;display:block}
+.composer-bar,.pending-image{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.pending-image{margin:0 0 8px;font-size:13px}
+.attach{color:#28517f}
+.attachments{display:flex;gap:8px;overflow:auto}
+.preview{position:relative;flex:0 0 60px;height:57px;margin-top:3px}
+.preview img{width:55px;height:55px;border-radius:8px;object-fit:cover}
+.preview button{position:absolute;top:1px;right:0;border:0;color:white;background:#243855;border-radius:50%;width:23px;height:23px;padding:0}
+@media(max-width:760px){
+ .workspace{grid-template-columns:1fr}
+ .icon-button{display:inline-block}
+ aside{position:fixed;z-index:4;inset:0 auto 0 0;width:min(84vw,310px);visibility:hidden;transform:translateX(-100%);transition:transform .18s,visibility .18s}
+ .workspace.menu-open aside{transform:none;visibility:visible}
+ .shade{position:fixed;inset:0;z-index:3;border:0;background:#14203666}
+ header{min-height:56px}
+ .feed{padding-top:14px}
+}
+@media(prefers-reduced-motion:reduce){aside{transition:none}}
