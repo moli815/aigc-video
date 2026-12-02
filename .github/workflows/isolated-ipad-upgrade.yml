@@ -1,0 +1,26 @@
+name: BossAI isolated iPad upgrade
+on:
+  push:
+    branches: [codex/release-readiness-20261202-upgrade]
+permissions:
+  contents: read
+jobs:
+  upgrade:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: "26.3"
+      - name: Install build tooling
+        run: command -v xcodegen >/dev/null || brew install xcodegen
+      - name: Upgrade from distributed build source on one iPad
+        run: |
+          set -o pipefail
+          bash qa/install-upgrade/check.sh november27 2>&1 | tee upgrade.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ipad-upgrade
+          path: upgrade.log

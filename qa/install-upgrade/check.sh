@@ -3,6 +3,7 @@
 set -euo pipefail
 root="$(git rev-parse --show-toplevel)"
 case "${1:-november}" in
+  november27) prior=929d533b6c99a9157c165090710852afd84a2da6 ;;
   november) prior=2c35b867879c9d728443bc781ec1fe01cc124666 ;;
   october) prior=04cd082467663023f154cf27a08d18124ea0d09f ;;
   *) echo "Unsupported baseline" >&2; exit 2 ;;
