@@ -13,6 +13,7 @@ import SwiftUI
 import Combine
 import UIKit
 import SwiftData
+import Network
 
 @main
 /// App 主结构：负责窗口装配、主题注入、登录态分支与生命周期钩子。
@@ -86,11 +87,26 @@ struct BossAIApp: App {
 
 /// P0-18 每日同步触发器：拿得到 modelContext 才能同步，因此放在独立 Modifier 里
 private struct DailySyncTrigger: ViewModifier {
+    private func networkChanges() -> AsyncStream<Bool> {
+        AsyncStream { continuation in
+            let monitor = NWPathMonitor()
+            monitor.pathUpdateHandler = { continuation.yield($0.status == .satisfied) }
+            continuation.onTermination = { _ in monitor.cancel() }
+            monitor.start(queue: DispatchQueue(label: "bossai.sync.connectivity"))
+        }
+    }
     @Environment(\.modelContext) private var modelContext
     @Environment(\.scenePhase) private var scenePhase
 
     func body(content: Content) -> some View {
         content
+            .task {
+                var wasDisconnected = false
+                for await connected in networkChanges() {
+                    if connected && wasDisconnected { SyncService.shared.schedule(context: modelContext) }
+                    wasDisconnected = !connected
+                }
+            }
             .task {
                 await DiagnosticQueue.shared.flush()
                 await BriefingService.shared.generateDueBriefings(context: modelContext)

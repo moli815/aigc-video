@@ -1,6 +1,32 @@
 import Foundation
 import SwiftData
 
+struct SyncedOfficeDocument: Codable {
+    let fileID: UUID
+    let name: String
+    let asset: CloudAssetRef
+
+    static func read(_ payload: [String: Any], messageID: UUID, owner: String) throws -> Self? {
+        guard let name = payload["webDocumentName"] as? String,
+              let raw = payload["asset"] as? [String: Any] else { return nil }
+        let ext = (name as NSString).pathExtension.lowercased()
+        guard ["docx", "pptx", "xlsx", "pdf"].contains(ext) else { return nil }
+        let asset = try CloudAssetStore.decode(raw)
+        guard asset.mime == CloudAssetStore.contentType(Data(), ext: ext),
+              !asset.id.isEmpty, asset.byteCount > 0,
+              asset.sha256.utf8.count == 64, asset.sha256.allSatisfy({ $0.isHexDigit }) else {
+            throw SyncError.invalidPayload("文档引用与原件类型不一致")
+        }
+        // Local paths never contain user-provided names. Retries and separate devices
+        // converge on the same library row; a revised original has its own cached bytes.
+        let hash = CloudAssetStore.sha256(Data(("office:" + owner + ":" + messageID.uuidString + ":" + asset.sha256).utf8))
+        let hex = Array(hash.prefix(32))
+        let uuid = [String(hex[0..<8]), String(hex[8..<12]), String(hex[12..<16]), String(hex[16..<20]), String(hex[20..<32])].joined(separator: "-")
+        guard let id = UUID(uuidString: uuid) else { throw SyncError.invalidPayload("文档编号无效") }
+        return Self(fileID: id, name: name, asset: asset)
+    }
+}
+
 /// Message-level sync, a disk-backed outbox and server-committed revision cursor.
 /// Existing SwiftData models remain readable; large binary data never enters sync JSON.
 @MainActor
@@ -17,6 +43,7 @@ enum SyncV2Engine {
     final class Checkpoint: Codable {
         var cursor = 0
         var legacyImported = false
+        var officeReferencesImported: Bool?
         var versions: [String: Int] = [:]
         var acknowledged: [String: String] = [:]
         var pending: [String: Record] = [:]
@@ -79,7 +106,10 @@ enum SyncV2Engine {
         try session.validate()
         if !state.legacyImported {
             try await bootstrapRemote(context: context, session: session, state: &state)
+        } else if state.officeReferencesImported != true {
+            try await recoverOfficeReferences(context: context, session: session)
         }
+        state.officeReferencesImported = true
         let assetsPending = try await uploadLocalAssets(context: context, session: session)
         let snapshots = try records(context: context, owner: session.owner)
         for record in snapshots where state.acknowledged[record.key] != record.fingerprint {
@@ -164,7 +194,7 @@ enum SyncV2Engine {
             watermark = water
             // Snapshot comparison prevents incoming updates overwriting edits made while awaiting HTTP.
             let live = Dictionary(uniqueKeysWithValues: try records(context: context, owner: session.owner).map { ($0.key, $0) })
-            var appliedKeys = Set<String>()
+            var applicable: [[String: Any]] = []
             for row in rows {
                 let key = (row["kind"] as? String ?? "") + ":" + (row["refId"] as? String ?? "")
                 let deleted = row["deleted"] as? Bool ?? false
@@ -173,15 +203,18 @@ enum SyncV2Engine {
                     var pending = local; pending.baseVersion = state.versions[key] ?? 0
                     state.pending[key] = pending; continue
                 }
-                try apply(row, context: context, owner: session.owner)
-                state.versions[key] = (row["version"] as? NSNumber)?.intValue ?? 0
-                if deleted { state.pending.removeValue(forKey: key); state.acknowledged.removeValue(forKey: key) }
-                else { appliedKeys.insert(key) }
+                applicable.append(row)
+            }
+            var appliedKeys = Set<String>()
+            // 整页先落库再记状态：applyPage 抛出时游标不前进，页面可原样重放。
+            for outcome in try applyPage(applicable, context: context, owner: session.owner) {
+                state.versions[outcome.key] = outcome.version
+                if outcome.deleted { state.pending.removeValue(forKey: outcome.key); state.acknowledged.removeValue(forKey: outcome.key) }
+                else { appliedKeys.insert(outcome.key) }
             }
             for local in try records(context: context, owner: session.owner) where appliedKeys.contains(local.key) {
                 state.acknowledged[local.key] = local.fingerprint
             }
-            try context.save()
             let hasMore = response["hasMore"] as? Bool ?? false
             if !hasMore {
                 state.cursor = water
@@ -209,6 +242,7 @@ enum SyncV2Engine {
         copy.conversation = conv; copy.conversationID = conv.id
         copy.sourcesJSON = local.sourcesJSON; copy.attachmentIds = local.attachmentIds
         copy.extraImagesJSON = local.extraImagesJSON; copy.imageAssetsJSON = local.imageAssetsJSON
+        copy.webDocumentData = local.webDocumentData
         copy.seriesMetaJSON = local.seriesMetaJSON; copy.createdAt = local.createdAt.addingTimeInterval(0.001)
         context.insert(copy)
     }
@@ -227,12 +261,19 @@ enum SyncV2Engine {
                 "createdAt": milliseconds(conv.createdAt), "updatedAt": milliseconds(conv.updatedAt)])
             guard !conv.isDeleted else { continue }
             for msg in conv.messages {
-                guard !msg.text.isEmpty || msg.imageData != nil || !msg.attachmentIds.isEmpty || !msg.imageAssetsJSON.isEmpty else { continue }
+                guard !msg.text.isEmpty || msg.imageData != nil || !msg.attachmentIds.isEmpty || !msg.imageAssetsJSON.isEmpty || msg.webDocumentData != nil else { continue }
                 let assets = CloudAssetStore.references(msg.imageAssetsJSON)
                 let rawAssets = try JSONSerialization.jsonObject(with: JSONEncoder().encode(assets))
-                try append("message", msg.id, ["id": msg.id.uuidString, "conversationId": conv.id.uuidString,
+                var payload: [String: Any] = ["id": msg.id.uuidString, "conversationId": conv.id.uuidString,
                     "role": msg.role, "text": msg.text, "sourcesJSON": msg.sourcesJSON, "attachmentIds": msg.attachmentIds,
-                    "createdAt": milliseconds(msg.createdAt), "seriesMetaJSON": msg.seriesMetaJSON, "assets": rawAssets])
+                    "createdAt": milliseconds(msg.createdAt), "seriesMetaJSON": msg.seriesMetaJSON, "assets": rawAssets]
+                if let data = msg.webDocumentData {
+                    let original = try JSONDecoder().decode(SyncedOfficeDocument.self, from: data)
+                    payload["webDocumentName"] = original.name
+                    payload["asset"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(original.asset))
+                    payload["clientSurface"] = "web"
+                }
+                try append("message", msg.id, payload)
             }
         }
         for memory in try context.fetch(FetchDescriptor<MemoryItem>(predicate: #Predicate { $0.ownerKey == owner })) {
@@ -325,6 +366,7 @@ enum SyncV2Engine {
                         copy.conversation = conv; copy.conversationID = conv.id
                         copy.sourcesJSON = local.sourcesJSON; copy.attachmentIds = local.attachmentIds
                         copy.extraImagesJSON = local.extraImagesJSON; copy.imageAssetsJSON = local.imageAssetsJSON
+                        copy.webDocumentData = local.webDocumentData
                         copy.seriesMetaJSON = local.seriesMetaJSON; copy.createdAt = local.createdAt.addingTimeInterval(0.001)
                         context.insert(copy)
                     }
@@ -342,6 +384,22 @@ enum SyncV2Engine {
             guard next > after, page < 999 else { throw SyncError.invalidResponse("首次恢复游标未前进") }
             after = next
         }
+    }
+
+    /// 单页回放的最小入口：逐条 apply 后统一保存一次。
+    /// 解析之外的错误（SwiftData 存储、取消）照常向上抛出，调用方因此不会推进游标；
+    /// 单条坏引用只在 apply 内部被限定跳过，不会掩盖存储错误。
+    @discardableResult
+    static func applyPage(_ rows: [[String: Any]], context: ModelContext, owner: String) throws -> [(key: String, deleted: Bool, version: Int)] {
+        var outcomes: [(key: String, deleted: Bool, version: Int)] = []
+        for row in rows {
+            try apply(row, context: context, owner: owner)
+            outcomes.append(((row["kind"] as? String ?? "") + ":" + (row["refId"] as? String ?? ""),
+                             row["deleted"] as? Bool ?? false,
+                             (row["version"] as? NSNumber)?.intValue ?? 0))
+        }
+        try context.save()
+        return outcomes
     }
 
     static func apply(_ row: [String: Any], context: ModelContext, owner: String) throws {
@@ -378,6 +436,18 @@ enum SyncV2Engine {
             msg.text = payload["text"] as? String ?? ""; msg.sourcesJSON = payload["sourcesJSON"] as? String ?? ""
             msg.attachmentIds = payload["attachmentIds"] as? String ?? ""; msg.createdAt = date(payload["createdAt"])
             msg.seriesMetaJSON = payload["seriesMetaJSON"] as? String ?? ""
+            // 容错只限定在“这一条引用本身解析或校验不通过”。attach 之后的 SwiftData 读写、
+            // 编码与取消错误必须继续向上抛出，不能被当成坏附件吞掉，也不能写入 checkpoint。
+            let document: SyncedOfficeDocument?
+            do {
+                document = try SyncedOfficeDocument.read(payload, messageID: id, owner: owner)
+            } catch {
+                document = nil
+                DiagnosticQueue.shared.record(domain: "sync", stage: "office_reference", code: "OFFICE_REFERENCE_INVALID")
+            }
+            if let document { try attach(document, to: msg, context: context, owner: owner) }
+            // Older clients omit both document fields on text edits. Only a new
+            // original or a message tombstone replaces the confirmed reference.
             if let assets = payload["assets"] as? [[String: Any]] {
                 let encoded = try JSONSerialization.data(withJSONObject: assets)
                 let refs = try JSONDecoder().decode([CloudAssetRef].self, from: encoded)
@@ -410,6 +480,71 @@ enum SyncV2Engine {
         default: throw SyncError.invalidPayload("需要更新客户端以读取此类型")
         }
     }
+    private static func attach(_ document: SyncedOfficeDocument, to message: Message, context: ModelContext, owner: String) throws {
+        let id = document.fileID
+        let ext = (document.name as NSString).pathExtension.lowercased()
+        let found = try context.fetch(FetchDescriptor<StoredFile>(predicate: #Predicate { $0.id == id && $0.ownerKey == owner })).first
+        let file = found ?? StoredFile(name: document.name, ext: ext, storedName: "\(id.uuidString).\(ext)",
+                                       kind: .generated, category: .from(ext: ext), byteCount: document.asset.byteCount)
+        if found == nil {
+            file.id = id
+            file.ownerKey = owner
+            file.sourceConversationId = message.conversation?.id.uuidString ?? ""
+            file.createdAt = message.createdAt
+            context.insert(file)
+        }
+        file.name = document.name
+        file.contentHash = document.asset.sha256
+        file.cloudAssetJSON = CloudAssetStore.encode([document.asset])
+        message.webDocumentData = try JSONEncoder().encode(document)
+    }
+
+    /// Old checkpoints already advanced past these messages. Restore only document
+    /// references, leaving local edits, tombstones and the existing outbox intact.
+    private static func recoverOfficeReferences(context: ModelContext, session: CloudSession) async throws {
+        var after = 0, watermark: Int?
+        let owner = session.owner
+        for _ in 0..<1000 {
+            var path = "/sync/v2/pull?since=0&after=\(after)&limit=50"
+            if let watermark { path += "&watermark=\(watermark)" }
+            let page = try await session.request(path, responseLimit: 16 * 1024 * 1024)
+            try session.validate()
+            guard let rows = page["items"] as? [[String: Any]], let water = page["watermark"] as? Int else {
+                throw SyncError.invalidResponse("文档恢复缺少同步页")
+            }
+            watermark = water
+            for row in rows where row["kind"] as? String == "message" && row["deleted"] as? Bool != true {
+                // 单条回放的解析与校验失败只跳过这一条；网络、分页、读取与持久化错误不在此范围内，
+                // 仍然向上抛出，恢复轮次不会因此被标成已完成。
+                let id: UUID, parent: UUID, document: SyncedOfficeDocument?
+                do {
+                    guard let raw = row["payload"] as? String,
+                          let fields = try JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any],
+                          let rowID = UUID(uuidString: fields["id"] as? String ?? ""),
+                          let rowParent = UUID(uuidString: fields["conversationId"] as? String ?? "") else { continue }
+                    id = rowID; parent = rowParent
+                    document = try SyncedOfficeDocument.read(fields, messageID: rowID, owner: owner)
+                } catch {
+                    DiagnosticQueue.shared.record(domain: "sync", stage: "office_reference", code: "OFFICE_REFERENCE_INVALID")
+                    continue
+                }
+                guard let document,
+                      !isDeletedConversation(parent, owner: owner),
+                      !hasPendingDeletion(kind: "message", id: id, owner: owner) else { continue }
+                let matches = try context.fetch(FetchDescriptor<Message>(predicate: #Predicate { $0.id == id }))
+                if let msg = matches.first(where: { $0.conversation?.ownerKey == owner && $0.conversation?.id == parent }),
+                   msg.webDocumentData == nil {
+                    try attach(document, to: msg, context: context, owner: owner)
+                }
+            }
+            try context.save()
+            if page["hasMore"] as? Bool == false { return }
+            guard let next = page["after"] as? Int, next > after else { throw SyncError.invalidResponse("文档恢复游标未前进") }
+            after = next
+        }
+        throw SyncError.invalidResponse("文档恢复页数超出限制")
+    }
+
     private static func milliseconds(_ date: Date) -> Int64 { Int64((date.timeIntervalSince1970 * 1000).rounded()) }
     private static func date(_ value: Any?) -> Date { Date(timeIntervalSince1970: ((value as? NSNumber)?.doubleValue ?? 0) / 1000) }
 }

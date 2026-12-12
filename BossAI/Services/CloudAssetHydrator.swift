@@ -11,7 +11,7 @@ enum CloudAssetHydrator {
         if FileManager.default.fileExists(atPath: url.path) { return }
         guard file.ownerKey == session.owner,
               let asset = CloudAssetStore.references(file.cloudAssetJSON).first else {
-            throw HostedError.input("这张参考图在本机没有副本，请重新上传。")
+            throw HostedError.input("本机没有原件，云端记录中也没有文件引用。")
         }
         let bytes = try await CloudAssetStore.download(asset, session: session)
         try session.validate()

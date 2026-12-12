@@ -297,15 +297,12 @@ struct FilePreviewSheet: View {
             .navigationTitle(file.name)
             .task(id: retry) {
                 guard !FileManager.default.fileExists(atPath: url.path),
-                      let asset = CloudAssetStore.references(file.cloudAssetJSON).first,
+                      !file.cloudAssetJSON.isEmpty,
                       let session = CloudSession.capture(), session.owner == file.ownerKey else { return }
                 downloading = true
                 defer { downloading = false }
                 do {
-                    let data = try await CloudAssetStore.download(asset, session: session)
-                    try session.validate()
-                    try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-                    try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+                    try await CloudAssetHydrator.file(file, session: session)
                     recovered = true
                 } catch {
                     downloadError = "文件暂时没有下载完成，云端记录仍保留，可以稍后重试。"

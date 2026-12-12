@@ -103,11 +103,7 @@ extension ChatViewModel {
     func files(for message: Message) -> [StoredFile] {
         let ids = message.attachmentIdList
         guard !ids.isEmpty else { return [] }
-        ensureFileCache()
-        return ids.compactMap { key in
-            guard let uuid = UUID(uuidString: key) else { return nil }
-            return fileCache[uuid]
-        }
+        return ids.compactMap { storedFile(id: $0) }
     }
 
     /// 一次性把资料库文件读进内存缓存，避免每条消息各查一次数据库
@@ -135,6 +131,17 @@ extension ChatViewModel {
     func storedFile(id: String) -> StoredFile? {
         guard let uuid = UUID(uuidString: id) else { return nil }
         ensureFileCache()
-        return fileCache[uuid]
+        let owner = HostedAccount.scopeKey
+        if let file = fileCache[uuid], file.ownerKey == owner, file.modelContext != nil { return file }
+        // A remote page can add a file while its conversation is already on screen.
+        let query = FetchDescriptor<StoredFile>(predicate: #Predicate { $0.id == uuid && $0.ownerKey == owner })
+        do {
+            let file = try modelContext.fetch(query).first
+            fileCache[uuid] = file
+            return file
+        } catch {
+            DiagnosticQueue.shared.record(domain: "sync", stage: "file_lookup", code: "FILE_LOOKUP_FAILED")
+            return nil
+        }
     }
 }

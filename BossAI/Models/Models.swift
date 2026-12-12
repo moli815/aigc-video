@@ -78,6 +78,8 @@ final class Message {
     var seriesMetaJSON: String = ""
     /// Durable object-storage references, in image order. Never signed URLs or base64.
     var imageAssetsJSON: String = ""
+    /// Web-generated original and its local library link. Older databases have nil here.
+    var webDocumentData: Data?
 
     init(role: String, text: String, imageData: Data? = nil) {
         self.role = role
@@ -109,7 +111,13 @@ final class Message {
 
     /// 附件 ID 解析：逗号分隔字符串转数组，自动忽略空片段。
     var attachmentIdList: [String] {
-        attachmentIds.split(separator: ",").map(String.init).filter { !$0.isEmpty }
+        var ids = attachmentIds.split(separator: ",").map(String.init)
+        if let data = webDocumentData,
+           let document = try? JSONDecoder().decode(SyncedOfficeDocument.self, from: data),
+           !ids.contains(where: { UUID(uuidString: $0) == document.fileID }) {
+            ids.append(document.fileID.uuidString)
+        }
+        return ids
     }
 }
 
