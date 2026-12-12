@@ -11,6 +11,15 @@ struct CloudAssetRef: Codable, Equatable, Sendable {
     var width: Int?
     var height: Int?
     var variants: [String: CloudAssetRef]?
+
+    var isValidOriginal: Bool {
+        id.utf8.count == 40 && id.utf8.allSatisfy(Self.lowercaseHex)
+            && sha256.utf8.count == 64 && sha256.utf8.allSatisfy(Self.lowercaseHex)
+            && (1...CloudAssetStore.maxAssetBytes).contains(byteCount)
+    }
+    private static func lowercaseHex(_ byte: UInt8) -> Bool {
+        (48...57).contains(byte) || (97...102).contains(byte)
+    }
 }
 
 /// The database stores references; bytes live once in private object storage.
@@ -47,9 +56,17 @@ enum CloudAssetStore {
     }
     static func upload(_ data: Data, mime: String, session: CloudSession) async throws -> CloudAssetRef {
         guard data.count <= maxAssetBytes else { throw SizeLimitError(byteCount: data.count) }
-        let spec: [String: Any] = ["sha256": sha256(data), "byteCount": data.count, "mime": mime]
+        let hash = sha256(data)
+        func verified(_ raw: [String: Any]) throws -> CloudAssetRef {
+            let ref = try decode(raw)
+            guard ref.isValidOriginal, ref.sha256 == hash, ref.byteCount == data.count, ref.mime == mime else {
+                throw SyncError.invalidResponse("云端回执与上传原件不一致")
+            }
+            return ref
+        }
+        let spec: [String: Any] = ["sha256": hash, "byteCount": data.count, "mime": mime]
         let prepared = try await session.request("/assets/prepare", method: "POST", body: spec)
-        if let raw = prepared["asset"] as? [String: Any] { return try decode(raw) }
+        if let raw = prepared["asset"] as? [String: Any] { return try verified(raw) }
         guard let id = prepared["assetId"] as? String, let upload = prepared["upload"] as? [String: Any],
               let rawURL = upload["url"] as? String, let url = URL(string: rawURL), allowed(url) else {
             throw HostedError.network("暂时无法准备云端保存，图片仍保留在本机。")
@@ -65,12 +82,15 @@ enum CloudAssetStore {
         if let token = upload["token"] as? String, !token.isEmpty { request.setValue(token, forHTTPHeaderField: "x-cos-security-token") }
         let (_, response) = try await BoundedHTTPClient.data(for: request, session: BoundedHTTPClient.imageSession, limit: 128 * 1024)
         try await session.validate()
-        guard (200..<300).contains(response.statusCode) else { throw HostedError.network("云端保存暂未完成，稍后会重试。") }
+        guard (200..<300).contains(response.statusCode) else {
+            throw HostedError.server(code: "ASSET_UPLOAD_FAILED", status: response.statusCode, message: "云端保存暂未完成。")
+        }
         let committed = try await session.request("/assets/commit", method: "POST", body: ["id": id])
         guard let raw = committed["asset"] as? [String: Any] else { throw SyncError.invalidResponse("缺少资产确认") }
-        return try decode(raw)
+        return try verified(raw)
     }
     static func download(_ asset: CloudAssetRef, session: CloudSession) async throws -> Data {
+        guard asset.isValidOriginal else { throw SyncError.invalidPayload("云端文件引用无效") }
         let cache = cacheURL(asset, owner: session.owner)
         if let data = try? Data(contentsOf: cache), data.count == asset.byteCount, sha256(data) == asset.sha256 {
             try await session.validate()
@@ -78,7 +98,8 @@ enum CloudAssetStore {
         }
         let json = try await session.request("/assets/urls", method: "POST", body: ["ids": [asset.id]])
         guard let items = json["items"] as? [[String: Any]],
-              let raw = items.first?["url"] as? String, let url = URL(string: raw), allowed(url) else {
+              let raw = items.first(where: { $0["id"] as? String == asset.id })?["url"] as? String,
+              let url = URL(string: raw), allowed(url) else {
             throw HostedError.network("暂时无法读取这份文件，请稍后重试。")
         }
         let (data, response) = try await BoundedHTTPClient.data(for: URLRequest(url: url),

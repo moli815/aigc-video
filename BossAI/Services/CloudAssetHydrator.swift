@@ -15,7 +15,8 @@ enum CloudAssetHydrator {
         }
         let bytes = try await CloudAssetStore.download(asset, session: session)
         try session.validate()
-        guard file.modelContext != nil, file.ownerKey == session.owner else { throw CancellationError() }
+        guard file.modelContext != nil, file.ownerKey == session.owner, FileStore.url(for: file) == url,
+              CloudAssetStore.references(file.cloudAssetJSON).first == asset else { throw CancellationError() }
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try bytes.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
     }

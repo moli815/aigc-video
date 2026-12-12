@@ -274,15 +274,18 @@ struct FilePreviewSheet: View {
     @State private var downloading = false
     @State private var downloadError: String?
     @State private var retry = 0
-    @State private var recovered = false
+    @State private var recoveredURL: URL?
 
     private var url: URL { FileStore.url(for: file) }
 
     var body: some View {
         NavigationStack {
             Group {
-                if recovered || FileManager.default.fileExists(atPath: url.path) {
+                if file.ownerKey != HostedAccount.scopeKey || file.modelContext == nil {
+                    ContentUnavailableView("请在原账号中重新打开文件", systemImage: "person.crop.circle")
+                } else if recoveredURL == url || FileManager.default.fileExists(atPath: url.path) {
                     QuickLookPreview(url: url)
+                        .id(url)
                 } else if downloading {
                     ProgressView("正在下载文件…")
                 } else if !file.cloudAssetJSON.isEmpty {
@@ -295,7 +298,7 @@ struct FilePreviewSheet: View {
                 }
             }
             .navigationTitle(file.name)
-            .task(id: retry) {
+            .task(id: file.storedName + ":" + String(retry)) {
                 guard !FileManager.default.fileExists(atPath: url.path),
                       !file.cloudAssetJSON.isEmpty,
                       let session = CloudSession.capture(), session.owner == file.ownerKey else { return }
@@ -303,7 +306,7 @@ struct FilePreviewSheet: View {
                 defer { downloading = false }
                 do {
                     try await CloudAssetHydrator.file(file, session: session)
-                    recovered = true
+                    recoveredURL = url
                 } catch {
                     downloadError = "文件暂时没有下载完成，云端记录仍保留，可以稍后重试。"
                     DiagnosticQueue.shared.record(domain: "assets", stage: "file_download", code: "ASSET_DOWNLOAD_FAILED")
@@ -315,7 +318,8 @@ struct FilePreviewSheet: View {
                     Button("关闭") { dismiss() }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
-                    if FileManager.default.fileExists(atPath: url.path) {
+                    if file.ownerKey == HostedAccount.scopeKey, file.modelContext != nil,
+                       FileManager.default.fileExists(atPath: url.path) {
                         ShareLink(item: url) {
                             Image(systemName: "square.and.arrow.up")
                         }

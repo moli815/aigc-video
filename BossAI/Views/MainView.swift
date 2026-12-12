@@ -994,8 +994,8 @@ struct ConversationRow: View {
             return "暂无消息"
         }
         if !last.text.isEmpty { return last.text }
-        if last.imageData != nil { return "[图片]" }
-        if !last.attachmentIds.isEmpty { return "[文件]" }
+        if last.imageData != nil || !CloudAssetStore.references(last.imageAssetsJSON).isEmpty { return "[图片]" }
+        if !last.attachmentIdList.isEmpty { return "[文件]" }
         return "暂无消息"
     }
 }

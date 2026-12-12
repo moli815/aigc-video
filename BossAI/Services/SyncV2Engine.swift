@@ -12,9 +12,7 @@ struct SyncedOfficeDocument: Codable {
         let ext = (name as NSString).pathExtension.lowercased()
         guard ["docx", "pptx", "xlsx", "pdf"].contains(ext) else { return nil }
         let asset = try CloudAssetStore.decode(raw)
-        guard asset.mime == CloudAssetStore.contentType(Data(), ext: ext),
-              !asset.id.isEmpty, asset.byteCount > 0,
-              asset.sha256.utf8.count == 64, asset.sha256.allSatisfy({ $0.isHexDigit }) else {
+        guard asset.isValidOriginal, asset.mime == CloudAssetStore.contentType(Data(), ext: ext) else {
             throw SyncError.invalidPayload("文档引用与原件类型不一致")
         }
         // Local paths never contain user-provided names. Retries and separate devices
@@ -39,6 +37,55 @@ enum SyncV2Engine {
         var key: String { kind + ":" + refId }
         var fingerprint: String { CloudAssetStore.sha256(Data(payload.utf8)) }
         var json: [String: Any] { ["kind": kind, "refId": refId, "payload": payload, "baseVersion": baseVersion] }
+    }
+    // Keep large records in the persisted outbox. One oversize message must not
+    // prevent unrelated conversations and files from uploading or pulling.
+    // The server counts each thumbnail and nested variant as a separate reference.
+    // Count once per snapshot rather than decoding all remaining records per push.
+    static func referenceCounts(_ pending: [String: Record]) throws -> [String: Int] {
+        func count(_ ref: [String: Any], depth: Int) -> Int {
+            guard depth <= 2 else { return 101 }
+            guard let variants = ref["variants"] as? [String: [String: Any]] else { return 1 }
+            guard variants.count <= 3 else { return 101 }
+            return variants.values.reduce(1) { $0 + count($1, depth: depth + 1) }
+        }
+        return try pending.mapValues { record in
+            guard record.kind == "file" || record.kind == "message" else { return 0 }
+            guard record.payload.utf8.count <= 240 * 1024 else { return 101 }
+            guard let data = try JSONSerialization.jsonObject(with: Data(record.payload.utf8)) as? [String: Any]
+            else { throw SyncError.invalidPayload("同步记录格式错误") }
+            var refs = data["assets"] as? [[String: Any]] ?? []
+            guard refs.count <= 16 else { return 101 }
+            if let single = data["asset"] as? [String: Any] { refs.append(single) }
+            return refs.reduce(0) { $0 + count($1, depth: 0) }
+        }
+    }
+
+    static func deferredKeys(_ pending: [String: Record], counts: [String: Int]) throws -> Set<String> {
+        let oversized = pending.values.filter { $0.payload.utf8.count > 240 * 1024 || counts[$0.key, default: 0] > 100 }
+        var keys = Set(oversized.map(\.key))
+        let parents = Set(oversized.filter { $0.kind == "conversation" }.map(\.refId))
+        guard !parents.isEmpty else { return keys }
+        for record in pending.values where record.kind == "message" {
+            let fields = try JSONSerialization.jsonObject(with: Data(record.payload.utf8)) as? [String: Any]
+            if let parent = fields?["conversationId"] as? String, parents.contains(parent.uppercased()) {
+                keys.insert(record.key)
+            }
+        }
+        return keys
+    }
+
+    static func nextBatch(_ ordered: [Record], counts: [String: Int]) throws -> [Record] {
+        var batch: [Record] = [], bytes = 0, references = 0
+        for record in ordered.prefix(25) {
+            let size = try JSONSerialization.data(withJSONObject: record.json).count + 1
+            let cost = counts[record.key, default: 0]
+            if !batch.isEmpty && (bytes + size + 16 > 512 * 1024 || references + cost > 100) { break }
+            batch.append(record)
+            references += cost
+            bytes += size
+        }
+        return batch
     }
     final class Checkpoint: Codable {
         var cursor = 0
@@ -110,7 +157,7 @@ enum SyncV2Engine {
             try await recoverOfficeReferences(context: context, session: session)
         }
         state.officeReferencesImported = true
-        let assetsPending = try await uploadLocalAssets(context: context, session: session)
+        let assetFailure = try await uploadLocalAssets(context: context, session: session)
         let snapshots = try records(context: context, owner: session.owner)
         for record in snapshots where state.acknowledged[record.key] != record.fingerprint {
             var pending = record
@@ -121,19 +168,16 @@ enum SyncV2Engine {
         try save(state, owner: session.owner) // Outbox precedes every network write.
 
         var conflictPasses = 0
+        var counts = try referenceCounts(state.pending)
+        var deferred = try deferredKeys(state.pending, counts: counts)
         while !state.pending.isEmpty {
             try session.validate()
-            let ordered = state.pending.values.sorted {
+            let ordered = state.pending.values.filter { !deferred.contains($0.key) }.sorted {
                 let a = $0.kind == "conversation" ? 0 : 1, b = $1.kind == "conversation" ? 0 : 1
                 return a == b ? $0.key < $1.key : a < b
             }
-            var batch: [Record] = [], bytes = 0
-            for record in ordered.prefix(25) {
-                let size = record.payload.utf8.count + 256
-                if !batch.isEmpty && bytes + size > 512 * 1024 { break }
-                guard size <= 245 * 1024 else { throw SyncError.invalidPayload("一条消息过长，原文仍保留在本机") }
-                batch.append(record); bytes += size
-            }
+            if ordered.isEmpty { break }
+            let batch = try nextBatch(ordered, counts: counts)
             let result = try await session.request("/sync/v2/push", method: "POST", body: ["records": batch.map(\.json)])
             guard let acks = result["acknowledged"] as? [[String: Any]] else { throw SyncError.invalidResponse("缺少同步回执") }
             for ack in acks {
@@ -175,6 +219,8 @@ enum SyncV2Engine {
                     local.baseVersion = state.versions[local.key] ?? 0
                     state.pending[local.key] = local
                 }
+                counts = try referenceCounts(state.pending)
+                deferred = try deferredKeys(state.pending, counts: counts)
                 conflictPasses += 1
             }
             try save(state, owner: session.owner)
@@ -224,7 +270,10 @@ enum SyncV2Engine {
             guard next > after, page < 999 else { throw SyncError.invalidResponse("同步游标未前进") }
             after = next
         }
-        if assetsPending { throw SyncError.invalidResponse("对话已同步，部分图片或文件仍在等待上传，本机副本已保留") }
+        if let assetFailure { throw assetFailure }
+        if !deferred.isDisjoint(with: state.pending.keys) {
+            throw SyncError.invalidPayload("部分内容超过同步上限，已保留在本机。请拆分文字或附件后重试。")
+        }
     }
 
     static func preserveLocalMessage(id rawID: String, context: ModelContext, owner: String) throws {
@@ -255,6 +304,8 @@ enum SyncV2Engine {
             output.append(Record(kind: kind, refId: id.uuidString, payload: json, baseVersion: 0))
         }
         let convs = try context.fetch(FetchDescriptor<Conversation>(predicate: #Predicate { $0.ownerKey == owner }))
+        let files = try context.fetch(FetchDescriptor<StoredFile>(predicate: #Predicate { $0.ownerKey == owner }))
+        let byID = Dictionary(files.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         for conv in convs {
             try append("conversation", conv.id, ["id": conv.id.uuidString, "expertId": conv.expertId, "title": conv.title,
                 "rollingSummary": conv.rollingSummary, "summarizedCount": conv.summarizedCount, "isDeleted": conv.isDeleted,
@@ -272,6 +323,15 @@ enum SyncV2Engine {
                     payload["webDocumentName"] = original.name
                     payload["asset"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(original.asset))
                     payload["clientSurface"] = "web"
+                } else if msg.role == "assistant", let id = UUID(uuidString: msg.attachmentIds),
+                          let file = byID[id], file.kind == .generated,
+                          ["docx", "pptx", "xlsx", "pdf"].contains(file.ext),
+                          let ref = CloudAssetStore.references(file.cloudAssetJSON).first,
+                          ref.isValidOriginal, ref.mime == CloudAssetStore.contentType(Data(), ext: file.ext) {
+                    // Web reads the singular asset. Native clients still use the file row.
+                    payload["webDocumentName"] = file.name
+                    payload["asset"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(ref))
+                    payload["nativeDocumentFileID"] = id.uuidString
                 }
                 try append("message", msg.id, payload)
             }
@@ -280,7 +340,7 @@ enum SyncV2Engine {
             try append("memory", memory.id, ["id": memory.id.uuidString, "content": memory.content, "source": memory.source,
                 "isDeleted": memory.isDeleted, "createdAt": milliseconds(memory.createdAt), "updatedAt": milliseconds(memory.updatedAt)])
         }
-        for file in try context.fetch(FetchDescriptor<StoredFile>(predicate: #Predicate { $0.ownerKey == owner })) {
+        for file in files {
             var payload: [String: Any] = ["id": file.id.uuidString, "name": file.name, "ext": file.ext,
                 "kindRaw": file.kindRaw, "categoryRaw": file.categoryRaw, "byteCount": file.byteCount,
                 "createdAt": milliseconds(file.createdAt), "sourceConversationId": file.sourceConversationId,
@@ -293,9 +353,13 @@ enum SyncV2Engine {
         return output
     }
 
-    private static func uploadLocalAssets(context: ModelContext, session: CloudSession) async throws -> Bool {
+    private static func uploadLocalAssets(context: ModelContext, session: CloudSession) async throws -> Error? {
         let owner = session.owner
-        var assetsPending = false
+        // Finish syncing other records but preserve a transient cause for the scheduler.
+        var failure: Error?
+        func remember(_ error: Error) {
+            if failure == nil || SyncService.retryDelay(for: error, failureCount: 1) != nil { failure = error }
+        }
         let convs = try context.fetch(FetchDescriptor<Conversation>(predicate: #Predicate { $0.ownerKey == owner && !$0.isDeleted }))
         for conv in convs {
             for message in conv.messages {
@@ -316,7 +380,7 @@ enum SyncV2Engine {
                 } catch {
                     try session.validate()
                     if error is CancellationError { throw error }
-                    assetsPending = true
+                    remember(error)
                     DiagnosticQueue.shared.record(domain: "asset", stage: "message_upload", code: "ASSET_UPLOAD_PENDING")
                 }
             }
@@ -335,11 +399,11 @@ enum SyncV2Engine {
             } catch {
                 try session.validate()
                 if error is CancellationError { throw error }
-                assetsPending = true
+                remember(error)
                 DiagnosticQueue.shared.record(domain: "asset", stage: "file_upload", code: "ASSET_UPLOAD_PENDING")
             }
         }
-        return assetsPending
+        return failure
     }
 
     private static func bootstrapRemote(context: ModelContext, session: CloudSession, state: inout Checkpoint) async throws {
@@ -445,7 +509,7 @@ enum SyncV2Engine {
                 document = nil
                 DiagnosticQueue.shared.record(domain: "sync", stage: "office_reference", code: "OFFICE_REFERENCE_INVALID")
             }
-            if let document { try attach(document, to: msg, context: context, owner: owner) }
+            if let document, !hasNativeFile(payload) { try attach(document, to: msg, context: context, owner: owner) }
             // Older clients omit both document fields on text edits. Only a new
             // original or a message tombstone replaces the confirmed reference.
             if let assets = payload["assets"] as? [[String: Any]] {
@@ -466,7 +530,8 @@ enum SyncV2Engine {
             let found = try context.fetch(FetchDescriptor<StoredFile>(predicate: #Predicate { $0.id == id && $0.ownerKey == owner })).first
             if deleted { if let found { context.delete(found) }; return }
             let ext = (payload["ext"] as? String ?? "dat").filter { $0.isLetter || $0.isNumber }
-            let file = found ?? StoredFile(name: "文件", ext: ext, storedName: "\(id.uuidString).\(ext)", kind: .uploaded, category: .other, byteCount: 0)
+            let diskID = CloudAssetStore.sha256(Data((owner + ":" + id.uuidString).utf8))
+            let file = found ?? StoredFile(name: "文件", ext: ext, storedName: "\(diskID).\(ext)", kind: .uploaded, category: .other, byteCount: 0)
             if found == nil { file.id = id; file.ownerKey = owner; context.insert(file) }
             file.name = payload["name"] as? String ?? "文件"; file.ext = ext
             file.kindRaw = payload["kindRaw"] as? String ?? "uploaded"; file.categoryRaw = payload["categoryRaw"] as? String ?? "other"
@@ -475,11 +540,22 @@ enum SyncV2Engine {
             file.isFavorite = payload["isFavorite"] as? Bool ?? false
             if let rawAsset = payload["asset"] as? [String: Any] {
                 let asset = try CloudAssetStore.decode(rawAsset)
+                // A download of the previous revision may still be in flight.
+                if file.contentHash != asset.sha256 || (file.storedName as NSString).pathExtension != ext {
+                    let revision = CloudAssetStore.sha256(Data((diskID + asset.sha256).utf8))
+                    file.storedName = "\(revision).\(ext)"
+                }
                 file.cloudAssetJSON = CloudAssetStore.encode([asset]); file.contentHash = asset.sha256
             }
         default: throw SyncError.invalidPayload("需要更新客户端以读取此类型")
         }
     }
+    private static func hasNativeFile(_ fields: [String: Any]) -> Bool {
+        guard let raw = fields["nativeDocumentFileID"] as? String, let id = UUID(uuidString: raw),
+              let attachment = fields["attachmentIds"] as? String else { return false }
+        return UUID(uuidString: attachment) == id
+    }
+
     private static func attach(_ document: SyncedOfficeDocument, to message: Message, context: ModelContext, owner: String) throws {
         let id = document.fileID
         let ext = (document.name as NSString).pathExtension.lowercased()
@@ -520,6 +596,7 @@ enum SyncV2Engine {
                 do {
                     guard let raw = row["payload"] as? String,
                           let fields = try JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any],
+                          !hasNativeFile(fields),
                           let rowID = UUID(uuidString: fields["id"] as? String ?? ""),
                           let rowParent = UUID(uuidString: fields["conversationId"] as? String ?? "") else { continue }
                     id = rowID; parent = rowParent

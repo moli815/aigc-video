@@ -44,6 +44,22 @@ final class SyncService: ObservableObject {
     private var running = false
     private var scheduled: Task<Void, Never>?
     private var rerunRequested = false
+    private var retryTask: Task<Void, Never>?
+
+    static func retryDelay(for error: Error, failureCount: Int) -> UInt64? {
+        guard (1...3).contains(failureCount) else { return nil }
+        let transient: Bool
+        switch error {
+        case let network as URLError:
+            transient = [.networkConnectionLost, .notConnectedToInternet, .timedOut, .cannotConnectToHost,
+                         .cannotFindHost, .dnsLookupFailed].contains(network.code)
+        case let HostedError.server(_, status, _):
+            transient = [408, 502, 503, 504].contains(status)
+        default:
+            transient = false
+        }
+        return transient ? [UInt64(4), 15, 45][failureCount - 1] : nil
+    }
 
     /// Coalesces completed local writes; a daily background task is only a fallback.
     func schedule(context: ModelContext) {
@@ -76,6 +92,8 @@ final class SyncService: ObservableObject {
     @discardableResult
     func syncNow(context: ModelContext) async -> Bool {
         guard !running, let session = CloudSession.capture() else { return false }
+        retryTask?.cancel()
+        retryTask = nil
         running = true
         defer {
             running = false
@@ -113,6 +131,16 @@ final class SyncService: ObservableObject {
             // P0-46 错误可见性：不再纯静默——记录最近错误与连续失败次数（供诊断与 UI 提示）。
             // 本地数据完整，下次仍会重试；连续失败是"信息可能未同步"的可观测信号。
             consecutiveFailures += 1
+            // A short outage may never change NWPath status (Wi-Fi remains connected).
+            if autoSyncEnabled, let delay = Self.retryDelay(for: error, failureCount: consecutiveFailures) {
+                retryTask = Task { @MainActor [weak self] in
+                    do { try await Task.sleep(nanoseconds: delay * 1_000_000_000) }
+                    catch { return }
+                    guard let self, self.autoSyncEnabled, HostedAccount.scopeKey == ownerAtStart else { return }
+                    self.retryTask = nil
+                    self.schedule(context: context)
+                }
+            }
             lastSyncError = (error as NSError).localizedDescription
             DiagnosticQueue.shared.record(domain: "sync", stage: "synchronize", code: "SYNC_FAILED")
             try? UserDefaults.standard.set(lastSyncError, forKey: "bossai.sync.lastError")

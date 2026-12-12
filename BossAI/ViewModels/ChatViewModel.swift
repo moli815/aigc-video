@@ -615,6 +615,8 @@ final class ChatViewModel: ObservableObject {
     /// 把当前会话导出为文件并存入资料库，返回提示文案
     func exportConversation(format: DocumentFormat) async -> String {
         guard !isExporting else { return "正在导出，请稍候" }
+        let owner = HostedAccount.scopeKey
+        let sourceID = conversation?.id
         isExporting = true
         defer { isExporting = false }
         let title = (conversation?.title.isEmpty ?? true) ? expert.name : (conversation?.title ?? expert.name)
@@ -631,17 +633,35 @@ final class ChatViewModel: ObservableObject {
                                             caption: "附图 \(index + 1) · \(stampFormatter.string(from: Date())) · \(captionPrefix)"))
             lines.append(DocumentBuilder.imageMarker(index))
         }
+        let session = CloudSession.capture()
         for message in sortedMessages {
-            if let data = message.imageData {
-                appendImage(data, captionPrefix: "AI 生成")
-            }
-            for file in files(for: message) {
-                if file.category == .image,
-                   let data = try? Data(contentsOf: FileStore.url(for: file)) {
-                    appendImage(data, captionPrefix: "\(file.name)（上传）")
-                } else {
-                    lines.append("附件：" + file.name)
+            do {
+                let refs = CloudAssetStore.references(message.imageAssetsJSON)
+                let originals = message.allImages
+                if exportImages.count + max(refs.count, originals.count) > 30 {
+                    return "本次图片超过 30 张，请分段导出。"
                 }
+                if refs.count > originals.count {
+                    guard let session else { return "请登录后再导出云端图片。" }
+                    for ref in refs {
+                        let bytes = try await CloudAssetStore.download(ref, session: session)
+                        appendImage(bytes, captionPrefix: "AI 生成")
+                    }
+                } else {
+                    for data in originals { appendImage(data, captionPrefix: "AI 生成") }
+                }
+                for file in files(for: message) {
+                    if file.category == .image {
+                        guard exportImages.count < 30 else { return "本次图片超过 30 张，请分段导出。" }
+                        if let session { try await CloudAssetHydrator.file(file, session: session) }
+                        let data = try Data(contentsOf: FileStore.url(for: file))
+                        appendImage(data, captionPrefix: "\(file.name)（上传）")
+                    } else {
+                        lines.append("附件：" + file.name)
+                    }
+                }
+            } catch {
+                return "图片原件读取未完成，请恢复网络后重新导出。"
             }
             guard !message.text.isEmpty else { continue }
             let projection = CitationPresentation.projection(text: message.text, json: message.sourcesJSON)
@@ -654,6 +674,7 @@ final class ChatViewModel: ObservableObject {
         let markdown = "# \(title)\n\n" + lines.joined(separator: "\n")
         do {
             let data = try await DocumentBuilder.buildAsync(format: format, title: title, content: markdown, images: exportImages)
+            guard HostedAccount.scopeKey == owner, conversation?.id == sourceID else { return "已切换账号或对话，请重新导出。" }
             let name = DocumentBuilder.safeFilename(title, fallback: "对话导出")
             let file = "\(name)-\(Self.timestamp()).\(format.ext)"
             // 双重防谎报：FileStore 内部已做写盘校验，这里再确认记录对应的文件真实存在，
