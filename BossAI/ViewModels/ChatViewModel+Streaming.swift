@@ -240,7 +240,7 @@ extension ChatViewModel {
                         // 2026-11-30：原来写"请检查网络后重试"，但首包超时多是上游排队，
                         // 用户 Wi-Fi 满格却被要求查网络，还看到「45秒」这种内部参数。
                         // 秒数只进日志，给用户的文案说清楚"再试一次"就够了。
-                        self.errorMessage = "这次响应太慢，已经中止。可以再试一次，或换个时间段再发。"
+                        self.errorMessage = "这次响应超时，已停止等待。可以再试一次，或换个时间段再发。"
                         self.failedUserMessageID = self.sortedMessages.last(where: { $0.role == "user" })?.id
                         self.failedAssistantMessageID = assistantMessage.id
                     }
