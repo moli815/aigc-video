@@ -100,7 +100,7 @@ final class OfficeSyncTests: XCTestCase {
         let container = try ModelContainer(for: schema, configurations: [ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)])
         let context = container.mainContext
         let owner = "office-page-error"
-        let broken = ["kind": "message", "refId": UUID().uuidString, "payload": "{不是 JSON", "deleted": false]
+        let broken: [String: Any] = ["kind": "message", "refId": UUID().uuidString, "payload": "{不是 JSON", "deleted": false]
         XCTAssertThrowsError(try SyncV2Engine.applyPage([broken], context: context, owner: owner))
         XCTAssertEqual(try context.fetchCount(FetchDescriptor<Message>()), 0)
     }
